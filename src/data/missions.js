@@ -591,7 +591,7 @@ export const MISSIONS = [
       {
         tier: 'core',
         estMinutes: 2,
-        title: 'Review and edit the deep research plan',
+        title: 'Review and edit the research plan (if required)',
         body:
           'Edit the deep research plan if it does not match what you want: changing a line now is cheaper in time and energy than a rerun. Then press Start research. The run takes ten minutes or more, so do not wait: do step 4 with the Matts\' report from the top of the page, and come back when yours is done.',
       },
