@@ -104,12 +104,30 @@
   #term .ok { color: var(--ok); }
   #term .dim { color: var(--dim); }
   #term .box { color: var(--warn); }
-  #term .prompt { margin-top: 0.4em; }
   .cursor::after { content: "\2588"; animation: blink 1s steps(1) infinite; }
   body.nomo .cursor::after { animation: none; }
   @keyframes blink { 50% { opacity: 0; } }
 
-  #choices { display: grid; gap: 0.4rem; margin: 0.8rem 0 0; }
+  /* The parser: replies to typed commands, then the live prompt. The real
+     input sits invisibly over the prompt row, so the row looks like a
+     terminal (block cursor, capitals) and a tap on it still opens a keyboard. */
+  #reply { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 0.5rem; }
+  #reply:empty { display: none; }
+  #reply .l { display: block; }
+  #reply .dim { color: var(--dim); }
+  #reply .warn { color: var(--warn); }
+  .cmd { position: relative; margin: 0.5rem 0 0; min-height: 1.45em; overflow-wrap: anywhere; }
+  .cmd #echo { text-transform: uppercase; white-space: pre-wrap; }
+  .cmd #cmdhint { color: var(--dim); }
+  .cmd input {
+    position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0;
+    opacity: 0; border: 0; font-size: 16px; background: transparent; cursor: text;
+  }
+  /* Hidden while a screen types, but the input itself stays focusable, so a
+     phone keeps its keyboard up between screens. */
+  body.busy .cmd > span, body.busy #reply { visibility: hidden; }
+
+  #choices { display: grid; gap: 0.4rem; margin: 0.6rem 0 0; }
   #choices button { width: 100%; min-height: 2.4em; }
   @media (pointer: coarse) { #choices button { min-height: 2.75em; } }
   #choices button .k { color: var(--warn); margin-right: 0.6em; }
@@ -147,7 +165,7 @@
       <button type="button" id="tgl-hc" aria-pressed="false">CONTRAST: NORMAL</button>
       <button type="button" id="tgl-motion" aria-pressed="true">MOTION: ON</button>
       <button type="button" id="btn-restart">RESTART</button>
-      <span class="hint">Keys: A B C D or 1 2 3 4 to choose, ENTER to continue, any key skips the typing.</span>
+      <span class="hint">Type A to D (or 1 to 4) and press ENTER to choose. HELP lists every command. Any key skips the typing.</span>
     </div>
   </header>
 
@@ -159,8 +177,14 @@
   </section>
 
   <main>
-    <div id="term" role="log" aria-live="polite" tabindex="-1"></div>
+    <div id="term" role="log" aria-live="polite" tabindex="-1"><span class="l dim cursor">LOADING THE MAINFRAME </span></div>
+    <noscript><p>This adventure needs JavaScript switched on.</p></noscript>
     <div id="choices"></div>
+    <div id="reply" aria-live="polite"></div>
+    <form class="cmd" id="cmdform" autocomplete="off" onsubmit="return false">
+      <span aria-hidden="true">&gt;&nbsp;</span><span id="echo" aria-hidden="true"></span><span class="cursor" aria-hidden="true"></span><span id="cmdhint" aria-hidden="true"></span>
+      <input id="cmd" type="text" aria-label="Type a command, then press Enter" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go">
+    </form>
   </main>
 
 </div>
@@ -514,8 +538,9 @@ const PREF_KEY = "demandFirstAdventure.prefs";
 /* ------------------------------------------------------------------ state */
 
 let S = freshState();
-let phase = "intro";          // intro | resume | level | scenario | response | ending
+let phase = "scenario";       // scenario | response | ending
 let typing = null;            // active typewriter job
+let shown = null;             // the current screen, so LOOK can redraw it
 let prefs = { lg: false, hc: false, motion: true };
 
 function freshState() {
@@ -537,12 +562,15 @@ function freshState() {
 const term = document.getElementById("term");
 const choices = document.getElementById("choices");
 const $ = id => document.getElementById(id);
+const cmd = $("cmd");
+const reply = $("reply");
+const coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
 
-function line(text, cls) {
+function line(text, cls, into) {
   const el = document.createElement("span");
   el.className = "l" + (cls ? " " + cls : "");
   el.textContent = text;
-  term.appendChild(el);
+  (into || term).appendChild(el);
   return el;
 }
 
@@ -557,19 +585,22 @@ function columns() {
   term.removeChild(probe);
   return Math.max(24, Math.floor(term.clientWidth / cw));
 }
+// One line, the title inside a rule: "-- TITLE -------". Saves two lines a
+// screen over a rule above and below, which is what makes room for the prompt.
 function banner(title) {
-  const rule = "-".repeat(columns());
-  return [[rule, "box"], [title, "box"], [rule, "box"]];
+  return [["-- " + title + " " + "-".repeat(Math.max(2, columns() - title.length - 4)), "box"]];
 }
 
 // Print a list of lines with a typewriter. Each item is a string or
 // [string, cls]. Resolves when done. Any key or click flushes the rest.
-function print(lines, done) {
+// instant skips the typing: the first screen appears with the page.
+function print(lines, done, instant) {
   const queue = lines.map(l => Array.isArray(l) ? l : [l, ""]);
   const job = { queue, done, el: null, i: 0, text: "" };
   if (typing) flush();
   typing = job;
-  if (!prefs.motion) { flush(); return; }
+  document.body.classList.add("busy");
+  if (!prefs.motion || instant) { flush(); return; }
   step();
 }
 
@@ -581,6 +612,7 @@ function step() {
     job.text = text; job.i = 0;
     job.el = line("", cls + " cursor");
     if (!text) { job.el.classList.remove("cursor"); job.el = null; job.timer = setTimeout(step, 40); return; }
+    if (cls === "box") job.i = text.length;   // banners land whole; only words are typed
   }
   job.i += 2;
   job.el.textContent = job.text.slice(0, job.i);
@@ -604,17 +636,27 @@ function flush() {
 
 function finish() {
   const job = typing; typing = null;
+  document.body.classList.remove("busy");
   scrollDown();
   trim();
   if (job && job.done) job.done();
-  promptLine();
 }
 
-// The idle prompt: a blinking block after "> ", the way a terminal waits.
-function promptLine() {
-  if (term.querySelector(".prompt")) return;
-  const el = line("> ", "prompt cursor");
-  el.setAttribute("aria-hidden", "true");
+// The idle prompt sits under the choices: "> ", a blinking block, and a dim
+// hint until the player starts typing. Focus goes there unless on a touch
+// screen, where focusing would throw up the keyboard uninvited.
+const HINT = {
+  scenario: "What will you do? Type A, B, C or D, or HELP.",
+  response: "Press ENTER to carry on.",
+  ending: "Press ENTER to play again."
+};
+function syncPrompt() {
+  $("echo").textContent = cmd.value;
+  $("cmdhint").textContent = cmd.value ? "" : " " + (HINT[phase] || "");
+}
+function ready() {
+  syncPrompt();
+  if (!coarse && document.activeElement !== cmd) cmd.focus({ preventScroll: true });
 }
 
 function scrollDown() {
@@ -631,12 +673,14 @@ function clearChoices() { choices.innerHTML = ""; }
 
 // One scene per screen. The terminal is wiped, the page goes back to the
 // top, and the new scene types in. No scrollback, like the games it copies.
-function screen(lines, done) {
+function screen(lines, done, instant) {
   if (typing) flush();
+  shown = { lines, done };
   term.innerHTML = "";
+  reply.innerHTML = "";
   clearChoices();
   window.scrollTo(0, 0);
-  print(lines, done);
+  print(lines, () => { if (done) done(); ready(); }, instant);
 }
 
 function button(label, key, onClick, primary) {
@@ -693,78 +737,44 @@ function loadSave() {
 }
 function wipe() { try { localStorage.removeItem(SAVE_KEY); } catch (e) {} }
 
-function intro() {
-  phase = "intro";
-  litStage(0);
-  renderMeters();
-  screen([
-    ...banner("CARDIFF UNIVERSITY MAINFRAME"),
-    "",
-    "You are the new",
-    ["ACTING SUPREME SUSTAINABILITY OFFICER.", "warn"],
-    "Contract length: until someone notices.",
-    "",
-    "Sixteen decisions. Four meters.",
-    "Let any meter hit zero and someone notices.",
-    "",
-    "The Matts left one note:",
-    ["'Ask if it is needed. Then ask again.'", "warn"]
-  ], () => {
-    button("BEGIN", "", startRun, true).focus();
-  });
-}
+// No start screen: the page opens on the first decision, with the briefing
+// on top. A new level announces itself in one line above its first decision.
+const BRIEFING = [
+  "You are the new ACTING SUPREME SUSTAINABILITY OFFICER.",
+  "Contract length: until someone notices.",
+  "Sixteen decisions. Four meters. Let any meter hit zero and someone notices.",
+  ["The Matts left one note: 'Ask if it is needed. Then ask again.'", "warn"]
+];
 
-function offerResume(saved) {
-  phase = "resume";
-  litStage(0);
-  S = saved; renderMeters();
-  screen([
-    ...banner("SESSION FOUND"),
-    "",
-    "A previous shift was interrupted at decision " + (S.idx + 1) + " of " + SCENARIOS.length + ".",
-    "",
-    "Someone has not noticed yet."
-  ], () => {
-    button("CONTINUE THAT SHIFT", "A", () => next(), true);
-    button("START A NEW SHIFT", "B", () => { S = freshState(); wipe(); startRun(); });
-    choices.firstChild.focus();
-  });
-}
-
-function startRun() {
+function startRun(instant) {
   S = freshState(); save();
-  next();
+  renderMeters();
+  scenario(BRIEFING, instant);
 }
 
 function next() {
   clearChoices();
   if (S.idx >= SCENARIOS.length) { ending(null); return; }
-  if (S.idx % 4 === 0) levelIntro(); else scenario();
+  scenario();
 }
 
-function levelIntro() {
-  phase = "level";
-  const lv = LEVELS[S.idx / 4];
-  litStage(0);
-  screen([...banner(lv.name), "", [lv.line, "dim"], "", ["Decisions " + (S.idx + 1) + " to " + (S.idx + 4) + " of " + SCENARIOS.length + ".", "dim"]], () => {
-    button("BEGIN LEVEL", "", scenario, true).focus();
-  });
-}
-
-function scenario() {
+function scenario(before, instant) {
   phase = "scenario";
   litStage(0);
   const sc = SCENARIOS[S.idx];
+  const top = before ? before.slice() : [];
+  if (S.idx % 4 === 0) {
+    const lv = LEVELS[S.idx / 4];
+    top.push([lv.name + ". " + lv.line, "dim"]);
+  }
   screen([
+    ...top,
     ...banner(sc.banner),
     "",
-    ...sc.text,
-    "",
-    ["What will you do?", "warn"]
+    ...sc.text
   ], () => {
     sc.opts.forEach(o => button(o.t, o.k, () => choose(o.k)));
-    choices.firstChild.focus();
-  });
+  }, instant);
 }
 
 function fmt(n) { return (n > 0 ? "+" : "") + n; }
@@ -827,9 +837,9 @@ function choose(key) {
 
   const dead = names.find(n => S.meters[n] <= 0);
   screen(out, () => {
-    if (dead) { button("SOMEONE HAS NOTICED", "", () => ending(dead), true).focus(); return; }
+    if (dead) { button("SOMEONE HAS NOTICED", "", () => ending(dead), true); return; }
     const last = S.idx >= SCENARIOS.length;
-    button(last ? "SEE HOW YOU DID" : "CONTINUE", "", next, true).focus();
+    button(last ? "SEE HOW YOU DID" : "CONTINUE", "", next, true);
   });
 }
 
@@ -874,34 +884,199 @@ function ending(dead) {
   );
   wipe();
   screen(out, () => {
-    button("PLAY AGAIN", "", () => { S = freshState(); intro(); }, true).focus();
+    button("PLAY AGAIN", "", () => startRun(), true);
   });
 }
 
 /* ------------------------------------------------------------------ input */
 
-document.addEventListener("keydown", e => {
-  if (e.altKey || e.ctrlKey || e.metaKey) return;
-  const tag = (e.target && e.target.tagName) || "";
-  if (typing) {
-    // Any key skips the typing, and is consumed so it does not also choose.
-    if (!(e.key === "Tab")) { e.preventDefault(); flush(); }
-    return;
+// A two-word parser in the old style: VERB NOUN, with L, X and I for short.
+// Anything that is not a known verb is matched against the words of the four
+// options, so REPAIR PRINTER or TAKE THE TRAIN chooses, the way BUY PRINTER
+// asks which printer you mean.
+
+const STOP = new Set("the a an to on at in of for and or with it its is if my your our this that some all please just".split(" "));
+const SYN = { purchase: "buy", fix: "repair", mend: "repair", reuse: "keep", plane: "fly", flight: "fly", flying: "fly" };
+const DIRS = { n: "north", s: "south", e: "east", w: "west", u: "up", d: "down", ne: "north-east", nw: "north-west", se: "south-east", sw: "south-west" };
+const WANDER = [
+  "There is a meeting room, 31 percent occupied. You come back.",
+  "There is a cupboard of 2019 lanyards. You come back.",
+  "There is another corridor, with another printer. You come back."
+];
+const HUH = [
+  "The mainframe does not know how to %. It knows LOOK, EXAMINE, INVENTORY, HELP and the letters A to D.",
+  "% is not in the procurement framework. Type HELP for the verbs that are.",
+  "The mainframe whirrs, sighs, and does not %. Try A, B, C or D, or HELP."
+];
+let huh = 0, wander = 0;
+
+function words(s) {
+  return s.toLowerCase().replace(/[^a-z0-9\s-]/g, " ").split(/[\s-]+/).filter(Boolean)
+    .map(w => SYN[w] || w)
+    .map(w => w.length > 5 && w.endsWith("ing") ? w.slice(0, -3).replace(/([b-df-hj-np-tv-z])\1$/, "$1") : w)
+    .map(w => w.length > 3 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w)
+    .filter(w => !STOP.has(w));
+}
+
+// The option a phrase means: most words in common, more matched than not,
+// and no tie. A tie returns the tied options so the parser can ask.
+function matchOption(input) {
+  const want = [...new Set(words(input))];
+  if (!want.length) return null;
+  const scored = SCENARIOS[S.idx].opts.map(o => {
+    const have = new Set(words(o.t));
+    const hit = want.filter(w => have.has(w)).length;
+    return { o, hit, ok: hit > 0 && hit > want.length - hit };
+  }).filter(x => x.ok).sort((a, b) => b.hit - a.hit);
+  if (!scored.length) return null;
+  const best = scored.filter(x => x.hit === scored[0].hit).map(x => x.o);
+  return best.length === 1 ? best[0] : best;
+}
+
+function say(lines, typed) {
+  reply.innerHTML = "";
+  if (typed !== undefined) line("> " + typed.toUpperCase(), "dim", reply);
+  lines.forEach(l => Array.isArray(l) ? line(l[0], l[1], reply) : line(l, "", reply));
+  scrollDown();
+}
+
+function sceneText() {
+  if (phase !== "scenario") return [];
+  const sc = SCENARIOS[S.idx];
+  return [...sc.text, ...sc.opts.map(o => o.t)];
+}
+
+const SPELL = "IS IT NEEDED?";
+function examine(noun) {
+  const n = words(noun)[0] || "";
+  const N = noun.toUpperCase();
+  if (!n) return ["Examine what? Try X NOTE, X METERS or X GOBLIN."];
+  if (n === "note") return ["The Matts' note reads: 'Ask if it is needed. Then ask again.'", "On the back, smaller: 'Offset last, never first.'"];
+  if (["meter", "carbon", "budget", "wellbeing", "reputation"].includes(n)) {
+    const m = S.meters;
+    return ["CARBON " + m.carbon + "   BUDGET " + m.budget + "   WELLBEING " + m.wellbeing + "   REPUTATION " + m.reputation,
+      "Let any meter hit zero and someone notices."];
   }
-  const k = e.key.toUpperCase();
-  const map = { "1": "A", "2": "B", "3": "C", "4": "D" };
-  const want = map[k] || (["A", "B", "C", "D"].includes(k) ? k : null);
-  if (want && (phase === "scenario" || phase === "resume")) {
-    const b = choices.querySelector('button[data-key="' + want + '"]');
-    if (b) { e.preventDefault(); b.click(); }
-    return;
+  if (["hierarchy", "stage", "order", "ladder", "list"].includes(n))
+    return ["The four stages, in order:", "1 AVOID DEMAND. 2 LOW-IMPACT ALTERNATIVE. 3 CIRCULARITY. 4 MANAGE THE RESIDUE.", "Start at 1. Most people start at 4."];
+  if (n === "goblin") return ["The Sustainability Goblin. It eats offsets and grows fat on things nobody needed."];
+  if (n === "matt" || n === "wizard") return ["The Matts: two wizards with reusable cups. They are not here. They are always here."];
+  if (n === "cat") return ["Matt Hayden's three cats. They are not supposed to be here. They are very comfortable."];
+  if (["me", "myself", "self", "lanyard"].includes(n)) return ["ACTING SUPREME SUSTAINABILITY OFFICER, says the lanyard. Contract length: until someone notices."];
+  const seen = sceneText().find(t => words(t).includes(n));
+  if (seen) return ["You look closely at the " + N + ". It is just as described:", ["'" + seen + "'", "warn"], "Looking does not change it. Deciding might."];
+  return ["You see no " + N + " here. You see a decision. Type LOOK to see it again."];
+}
+
+function cast(target) {
+  const n = words(target.replace(/^(spell|magic)\b/i, "").replace(/^\s*(on|at)\b/i, ""))[0] || "";
+  const N = n.toUpperCase();
+  if (!n) return ["You cast the only spell you know: " + SPELL, "The options shuffle nervously. One of them looks smug. Work out which."];
+  if (n === "goblin") return ["You cast " + SPELL + " at the Sustainability Goblin.", "It shrinks two sizes and drops an offset certificate.", "It will be back. It always comes back when someone buys first."];
+  if (n === "wizard" || n === "matt") return ["You cast " + SPELL + " at the wizard. It bounces off.", "The Matts wrote that spell, so they are immune.", "One of them hands you a reusable cup."];
+  if (n === "cat") return ["The cats ignore the spell. They have never needed anything except the server room."];
+  return ["You cast " + SPELL + " at the " + N + ".", "The " + N + " has no answer. That is usually your answer."];
+}
+
+function run(raw) {
+  const input = raw.trim().replace(/\s+/g, " ");
+  const low = input.toLowerCase();
+  const [verb, ...rest] = low.split(" ");
+  const noun = rest.join(" ");
+
+  // Carrying on: ENTER, or the obvious words, after a verdict or the end.
+  if (phase === "response" || phase === "ending") {
+    const more = phase === "ending" ? /^(play|play again|again|y|yes)$/ : /^(c|continue|next|go on|z|wait|ok|okay|y|yes|more)$/;
+    if (!input || more.test(low)) {
+      const b = choices.querySelector("button"); if (b) b.click(); return;
+    }
   }
-  if ((e.key === "Enter" || e.key === " ") && tag !== "BUTTON") {
-    const b = choices.querySelector("button");
-    if (b && choices.querySelectorAll("button").length === 1) { e.preventDefault(); b.click(); }
+  if (!input) { syncPrompt(); return; }
+
+  // Choosing by letter or number: A, 2, CHOOSE C, OPTION D.
+  const pick = low.match(/^(?:choose|pick|select|option|answer)?\s*\(?([a-d1-4])\)?\.?$/);
+  if (pick) {
+    if (phase !== "scenario") { say(["That decision is made. " + HINT[phase]], input); return; }
+    choose("ABCD"["abcd1234".indexOf(pick[1]) % 4]); return;
   }
+
+  if (verb === "l" || verb === "look") {
+    if (/^(at|in|under|behind) /.test(noun)) { say(examine(noun.replace(/^\w+ /, "")), input); return; }
+    screen(shown.lines, shown.done, true); return;
+  }
+  if (["x", "examine", "inspect", "read", "search"].includes(verb)) { say(examine(noun), input); return; }
+  if (["i", "inv", "inventory"].includes(verb)) {
+    const got = ACHIEVEMENTS.filter(a => S.unlocked.includes(a.id)).map(a => a.name);
+    const out = ["You are carrying:", "  a lanyard with more access than you need", "  The Matts' note"];
+    if (S.items) out.push("  " + S.items + " things kept in use instead of replaced");
+    if (got.length) out.push("  " + got.join(", "));
+    say(out, input); return;
+  }
+  if (["h", "help", "?", "commands", "verbs"].includes(verb)) {
+    say([
+      ["HOW TO PLAY: type a command, then press ENTER.", "warn"],
+      "A, B, C or D ...... choose. Or type the words: REPAIR PRINTER.",
+      "L or LOOK ......... see the scene again.",
+      "X or EXAMINE ...... look closer: X NOTE, X METERS, X GOBLIN.",
+      "I or INVENTORY .... what you carry. Also SCORE, HINT, CAST SPELL."
+    ], input); return;
+  }
+  if (verb === "score") { say(["SCORE: " + S.points + " of " + MAX_POINTS + " after " + S.log.length + " of " + SCENARIOS.length + " decisions."], input); return; }
+  if (verb === "hint") { say(["The Matts' note says: 'Ask if it is needed. Then ask again.'", "The stages along the top are in order. Start at 1."], input); return; }
+  if (verb === "cast") { say(cast(noun), input); return; }
+  if (verb === "xyzzy" || verb === "plugh") { say(["A hollow voice says: 'Demand First.'"], input); return; }
+  if (verb === "restart") { startRun(); return; }
+  if (["save", "load", "restore"].includes(verb)) { say(["The mainframe saves after every decision. Close the tab and you carry on next time."], input); return; }
+  if (["quit", "q", "exit", "leave"].includes(verb)) { say(["There is no quitting. Only someone noticing. Close the tab, or type RESTART."], input); return; }
+  const dir = DIRS[verb] || (Object.values(DIRS).includes(verb) && verb) || (["go", "walk"].includes(verb) && (DIRS[noun] || noun));
+  if (dir) { say(["You go " + dir.toUpperCase() + ". " + WANDER[wander++ % WANDER.length], "There are no rooms here, only decisions. They wait for you."], input); return; }
+
+  // The words of an option, in the scenario's own terms.
+  if (phase === "scenario") {
+    const m = matchOption(input);
+    if (Array.isArray(m)) { say(["Which do you mean?", ...m.map(o => "  " + o.k + ") " + o.t)], input); return; }
+    if (m) { choose(m.k); return; }
+  }
+
+  // Witty refusals for the verbs people try in every adventure.
+  const V = verb.toUpperCase(), N = noun.toUpperCase();
+  if (["take", "get", "pick", "grab", "steal"].includes(verb))
+    { say([noun ? "You pick up the " + N + ". Procurement orders a spare. You put it back." : "Take what? Taking things is how most of this started."], input); return; }
+  if (["kill", "attack", "hit", "fight", "punch", "kick"].includes(verb))
+    { say(["Violence is not in the sustainability strategy. Try asking if it is needed. That works on most things."], input); return; }
+  if (["open", "unwrap"].includes(verb))
+    { say(["You open it. Inside is a smaller one, still in its packaging. You close it again."], input); return; }
+  if (["eat", "drink"].includes(verb)) { say(["You are not hungry. Seventeen spare sandwiches from last time saw to that."], input); return; }
+  if (["sleep", "nap"].includes(verb)) { say(["You nap at your desk. Nobody notices. That is the closest you have come to winning."], input); return; }
+  if (["talk", "say", "shout", "speak", "yell"].includes(verb)) { say(["Nobody hears you over the printer. Say it with a decision: A, B, C or D."], input); return; }
+  if (["swear", "curse", "damn"].includes(verb)) { say(["The mainframe has heard worse in a budget meeting."], input); return; }
+  say([HUH[huh++ % HUH.length].replace("%", V)], input);
+}
+
+$("cmdform").addEventListener("submit", e => {
+  e.preventDefault();
+  const v = cmd.value; cmd.value = "";
+  run(v);
+  syncPrompt();
 });
-term.addEventListener("click", () => { if (typing) flush(); });
+cmd.addEventListener("input", syncPrompt);
+
+document.addEventListener("keydown", e => {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.key === "Tab") return;
+  if (typing) {
+    // Any key skips the typing. ENTER on an empty line only skips; a letter
+    // carries on into the prompt, so a quick typist loses nothing.
+    flush();
+    if (e.key === "Enter" && !cmd.value) { e.preventDefault(); return; }
+  }
+  const t = e.target;
+  if (t === cmd || (t.tagName === "BUTTON" && (e.key === "Enter" || e.key === " "))) return;
+  if (e.key.length === 1) { cmd.focus({ preventScroll: true }); return; }
+  if (e.key === "Enter") { e.preventDefault(); run(""); }
+});
+term.addEventListener("click", () => { if (typing) flush(); if (!coarse) cmd.focus({ preventScroll: true }); });
+// After a click on a choice, keep the keyboard on the prompt (mouse only).
+choices.addEventListener("click", () => { if (!coarse) cmd.focus({ preventScroll: true }); });
 
 /* ------------------------------------------------------------------ prefs */
 
@@ -926,7 +1101,7 @@ $("btn-settings").addEventListener("click", () => {
 $("tgl-text").addEventListener("click", () => { prefs.lg = !prefs.lg; applyPrefs(); });
 $("tgl-hc").addEventListener("click", () => { prefs.hc = !prefs.hc; applyPrefs(); });
 $("tgl-motion").addEventListener("click", () => { prefs.motion = !prefs.motion; applyPrefs(); if (!prefs.motion) flush(); });
-$("btn-restart").addEventListener("click", () => { if (typing) flush(); S = freshState(); wipe(); intro(); });
+$("btn-restart").addEventListener("click", () => { if (typing) flush(); startRun(); });
 
 /* ------------------------------------------------------------------ boot */
 
@@ -937,8 +1112,13 @@ $("btn-restart").addEventListener("click", () => { if (typing) flush(); S = fres
     else if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) prefs.motion = false;
   } catch (e) {}
   applyPrefs();
+  // Straight in, no typing on the first screen: the page loads ready to play.
   const saved = loadSave();
-  if (saved && saved.idx > 0 && saved.idx < SCENARIOS.length) offerResume(saved); else intro();
+  if (saved && saved.idx > 0 && saved.idx < SCENARIOS.length) {
+    S = saved; renderMeters();
+    scenario([["A previous shift was interrupted at decision " + (S.idx + 1) + " of " + SCENARIOS.length + ". Someone has not noticed yet.", "dim"],
+              ["Carrying on. Type RESTART for a new shift.", "dim"]], true);
+  } else startRun(true);
 })();
 </script>
 </body>
