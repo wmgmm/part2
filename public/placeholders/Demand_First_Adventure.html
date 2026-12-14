@@ -137,9 +137,22 @@
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
   @media (max-width: 480px) {
-    .wrap { padding: 0.5rem 0.6rem 2.5rem; }
-    .meters { grid-template-columns: 1fr; }
-    .meter .lbl { width: 10ch; }
+    /* A phone: the opening decision, its four options and the prompt fit one
+       screen with the browser bars showing (about 384 x 740). */
+    :root { --size: 14px; }
+    body { line-height: 1.32; }
+    .wrap { padding: 0.4rem 0.6rem 2.5rem; }
+    header { padding-bottom: 0.3rem; margin-bottom: 0.3rem; }
+    .brand { flex-wrap: nowrap; align-items: center; }
+    .brand .sub { font-size: 0.72em; }
+    .hier { font-size: 0.72em; gap: 0.1rem 0.5rem; padding: 0.3rem 0 0; }
+    .meters { grid-template-columns: 1fr 1fr; gap: 0.1rem 0.6rem; margin: 0.2rem 0; font-size: 0.72em; }
+    .meter .lbl { width: 10.5ch; }
+    #term { min-height: 0; }
+    #term .l:empty { min-height: 0.5em; }
+    #choices { gap: 0.3rem; margin-top: 0.4rem; }
+    #choices button, body.lg #choices button { min-height: 44px; padding: 0.25em 0.6em; }
+    .cmd { margin-top: 0.35rem; }
   }
   @media (prefers-reduced-motion: reduce) {
     .cursor::after { animation: none; }
